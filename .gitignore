@@ -1,0 +1,33 @@
+# Virtual environment & Python build artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Testing & linter caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Datasets & local vector database storage
+data/raw/
+data/processed/
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+qdrant_storage/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
