@@ -3,4 +3,7 @@ pydantic>=2.7.0
 datasets>=2.19.0
 qdrant-client[fastembed]
 fastapi
-uvicorn 
+uvicorn
+ranx
+pandas
+numpy

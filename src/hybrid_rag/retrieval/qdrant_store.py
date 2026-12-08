@@ -11,8 +11,14 @@ SPARSE_MODEL_NAME = "Qdrant/bm25"
 DENSE_DIM = 384
 
 
-def get_qdrant_client(url: str = "http://localhost:6333") -> QdrantClient:
-    """Create a QdrantClient, ensuring localhost bypasses any system HTTP proxy."""
+def get_qdrant_client(
+    url: str = "http://localhost:6333",
+    path: str | None = None,
+) -> QdrantClient:
+    """Create a QdrantClient for a local path, ':memory:', or remote URL."""
+    if path is not None:
+        return QdrantClient(path=path)
+
     no_proxy = os.environ.get("NO_PROXY", "")
     needed = {"localhost", "127.0.0.1"}
     existing = {h.strip() for h in no_proxy.split(",") if h.strip()}

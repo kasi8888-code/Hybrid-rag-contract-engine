@@ -1,11 +1,13 @@
 """Fetch CUAD, ACORD, and ContractNLI datasets from Hugging Face."""
 
 import os
+import zipfile
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
-from datasets import get_dataset_config_names, load_dataset
+from datasets import load_dataset
+from huggingface_hub import hf_hub_download
 
 
 RAW_DIR = Path("data/raw")
@@ -29,19 +31,26 @@ def fetch_all() -> None:
         for split_name, split_ds in ds.items():
             print(f"  Split '{split_name}': {len(split_ds)} rows | columns: {split_ds.column_names}")
 
-    # ACORD may have multiple configs (e.g., corpus, queries, qrels)
+    # ACORD is distributed on Hugging Face as 'ACORD Dataset & ReadMe.zip'
     acord_id = "theatticusproject/acord"
     print(f"\n=== Loading acord ({acord_id}) ===")
     try:
-        configs = get_dataset_config_names(acord_id)
-        print(f"  Available configs: {configs}")
-        for cfg in configs:
-            ds = load_dataset(acord_id, cfg)
-            out_path = RAW_DIR / "acord" / cfg
-            ds.save_to_disk(str(out_path))
-            print(f"  Saved config '{cfg}' to {out_path}")
-            for split_name, split_ds in ds.items():
-                print(f"    Split '{split_name}': {len(split_ds)} rows | columns: {split_ds.column_names}")
+        zip_path = hf_hub_download(
+            repo_id=acord_id,
+            filename="ACORD Dataset & ReadMe.zip",
+            repo_type="dataset",
+        )
+        out_dir = RAW_DIR / "acord"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path) as zf:
+            for member in zf.namelist():
+                if member.endswith((".jsonl", ".tsv")):
+                    rel = Path(member).relative_to("ACORD Dataset & ReadMe (external)")
+                    dest = out_dir / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(member) as src, dest.open("wb") as dst:
+                        dst.write(src.read())
+        print(f"  Extracted ACORD files to {out_dir}")
     except Exception as exc:
         print(f"  Could not load {acord_id}: {exc}")
 
