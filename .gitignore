@@ -1,11 +1,15 @@
-# Virtual environment & Python build artifacts
+# Virtual environment, dependencies & Python build artifacts
 .venv/
+venv/
+env/
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+.eggs/
 dist/
 build/
+*.whl
 
 # Testing & linter caches
 .pytest_cache/
@@ -14,20 +18,34 @@ build/
 .coverage
 htmlcov/
 
-# Datasets & local vector database storage
+# Datasets, model caches & local vector database storage
 data/raw/
 data/processed/
+data/qdrant_local/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 qdrant_storage/
+*.sqlite
+*.sqlite3
+*.parquet
+*.arrow
+*.safetensors
+*.onnx
 
-# Environment variables & secrets
+# Private files, environment variables & secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.secret
 
-# OS & IDE files
+# OS, personal & IDE files
 .DS_Store
 Thumbs.db
+Desktop.ini
 .vscode/
 .idea/
+*.swp
+*.swo
+*~

@@ -17,6 +17,19 @@ dependencies = [
     "ranx>=0.3.20",
     "pandas>=2.2.0",
     "numpy>=1.26.0",
+    "pyyaml>=6.0.0",
+    "httpx>=0.27.0",
+    "scikit-learn>=1.5.0",
+    "openai>=1.50.0",
+    "sqlalchemy>=2.0.0",
+    "psycopg[binary]>=3.2.0",
+    "alembic>=1.13.0",
+    "python-multipart>=0.0.9",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
 ]
 
 [tool.setuptools.packages.find]

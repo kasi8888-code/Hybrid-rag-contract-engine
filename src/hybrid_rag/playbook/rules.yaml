@@ -1,0 +1,92 @@
+version: "1.0"
+name: "commercial_contract_risk_playbook"
+description: "High-value legal risk checks for commercial agreements and NDAs."
+rules:
+  - id: uncapped_liability
+    name: "Uncapped Liability"
+    description: "Checks whether the agreement caps total financial liability or leaves damages uncapped."
+    query: "Limitation of liability cap maximum aggregate damages consequential damages exclusion"
+    default_risk_level: High
+    section_keywords:
+      - "Limitation of Liability"
+      - "Liability"
+      - "Damages"
+    dense_weight: 0.45
+    bm25_weight: 0.55
+    abstention_threshold: -1.5
+
+  - id: auto_renewal_trap
+    name: "Auto-Renewal Trap"
+    description: "Checks for automatic term renewal and strict opt-out notice deadlines."
+    query: "Term automatic renewal evergreen notice days prior to expiration non-renewal"
+    default_risk_level: Medium
+    section_keywords:
+      - "Term"
+      - "Renewal"
+      - "Duration"
+    dense_weight: 0.35
+    bm25_weight: 0.65
+    abstention_threshold: -0.4
+
+  - id: unilateral_termination
+    name: "Unilateral Termination"
+    description: "Checks whether one party can terminate for convenience without mutual rights or cure period."
+    query: "Termination for convenience unilateral right to terminate written notice cure period"
+    default_risk_level: High
+    section_keywords:
+      - "Termination"
+      - "Term and Termination"
+    dense_weight: 0.50
+    bm25_weight: 0.50
+    abstention_threshold: -1.5
+
+  - id: broad_indemnification
+    name: "Broad Indemnification"
+    description: "Checks for one-sided or uncapped indemnification obligations covering third-party claims."
+    query: "Indemnify defend hold harmless third-party claims losses expenses"
+    default_risk_level: High
+    section_keywords:
+      - "Indemnification"
+      - "Indemnity"
+    dense_weight: 0.40
+    bm25_weight: 0.60
+    abstention_threshold: -1.5
+
+  - id: ip_assignment
+    name: "Broad IP Assignment"
+    description: "Checks whether foreground or background intellectual property is assigned rather than licensed."
+    query: "Intellectual property ownership assignment work made for hire background IP license"
+    default_risk_level: High
+    section_keywords:
+      - "Intellectual Property"
+      - "Ownership"
+      - "IP Rights"
+    dense_weight: 0.65
+    bm25_weight: 0.35
+    abstention_threshold: -1.5
+
+  - id: non_compete_exclusivity
+    name: "Non-Compete / Exclusivity"
+    description: "Checks for non-compete, non-solicitation, or exclusivity restrictions limiting business operations."
+    query: "Exclusivity non-compete non-solicitation restriction competing business"
+    default_risk_level: Medium
+    section_keywords:
+      - "Exclusivity"
+      - "Non-Compete"
+      - "Restrictive Covenants"
+    dense_weight: 0.60
+    bm25_weight: 0.40
+    abstention_threshold: -0.4
+
+  - id: data_breach_notice
+    name: "Delayed Data Breach Notice"
+    description: "Checks confidentiality and security breach notification timelines and obligations."
+    query: "Confidentiality security breach unauthorized disclosure notification hours days"
+    default_risk_level: Medium
+    section_keywords:
+      - "Confidentiality"
+      - "Data Protection"
+      - "Security"
+    dense_weight: 0.55
+    bm25_weight: 0.45
+    abstention_threshold: -0.4

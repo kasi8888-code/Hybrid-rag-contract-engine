@@ -1,6 +1,6 @@
 # Faithfulness-First Adaptive Hybrid RAG
 
-A production-oriented **Hybrid Retrieval-Augmented Generation (RAG)** pipeline for commercial contract review, combining **Dense semantic search**, **Sparse BM25 lexical search**, **Reciprocal Rank Fusion (RRF)**, and **ONNX Cross-Encoder reranking** over **Qdrant**, with automated **IR benchmarking on ACORD** via `ranx`.
+A production-oriented **Hybrid Retrieval-Augmented Generation (RAG)** pipeline for commercial contract review, combining **Dense semantic search**, **Sparse BM25 lexical search**, **Reciprocal Rank Fusion (RRF)**, **ONNX Cross-Encoder reranking** over **Qdrant**, **Playbook-driven query routing**, **pre-generation abstention gating**, and **strict JSON LLM reasoning**, with automated **ACORD** (`ranx`) and **ContractNLI** benchmarking.
 
 ---
 
@@ -26,9 +26,18 @@ flowchart LR
      - `bm25`: `Qdrant/bm25` (sparse lexical vectors with IDF modifier)
    - Exposes baseline `/health` and `/search` endpoints via FastAPI.
 3. **Hybrid RRF, Cross-Encoder Reranking & Benchmarking (Phase 3)**
-   - **Reciprocal Rank Fusion (RRF):** Merges Top-25 Dense + Top-25 BM25 results in pure Python using $\text{score}(d) = \sum \frac{1}{60 + \text{rank}(d)}$ into Top-20 candidates.
+   - **Reciprocal Rank Fusion (RRF):** Merges Top-25 Dense + Top-25 BM25 results in pure Python using $\text{score}(d) = \sum \frac{w}{60 + \text{rank}(d)}$ into Top-20 candidates.
    - **Cross-Encoder Reranker:** Scores `(query, chunk_text)` pairs using FastEmbed ONNX `BAAI/bge-reranker-base` (or `Xenova/ms-marco-MiniLM-L-6-v2`) to surface the Top-5 most relevant clauses.
    - **Automated Evaluation:** Benchmarks 4 pipelines against the ACORD test split (`qrels/test.tsv`) using `ranx`.
+4. **Playbook Routing, Abstention Gate & Grounded Reasoning (Phase 4)**
+   - **Risk Playbook & Router:** `rules.yaml` + `QueryRouter` classify queries/rules into weighted Dense/BM25 retrieval plans (`playbook_rule`, `lexical_heavy`, `semantic_heavy`, `balanced`) and risk-tiered abstention thresholds (`-1.5` for `High`-risk rules, `-0.4` for `Medium`-risk rules).
+   - **Pre-Generation Abstention Gate:** `check_abstention` short-circuits before calling the LLM when the top Cross-Encoder score is below threshold $\tau$ (default `-0.4`), returning `"Not Mentioned"` (`"Insufficient Evidence"`).
+   - **Strict JSON Reasoning:** `OpenAICompatibleLLMClient` (OpenAI, OpenRouter, or Groq defaulting to `qwen/qwen3.8-27b`) outputs structured `LLMRiskOutput` JSON, and `RiskAssessmentEngine` filters `cited_chunk_ids` to retrieved chunks only.
+   - **API & Evaluation:** Exposes `/assess` and `/playbook/run` in FastAPI and benchmarks 3-class NLI + abstention metrics on ContractNLI.
+5. **Persistence, Citation Verification & Async Backend (Phase 5)**
+   - **Post-Generation Citation Verifier:** `verify_citations` deterministically checks every `chunk_id`, `QuotedSpan`, and inline quote (`>= 15` chars) against the Top-5 retrieved chunks, stripping ungrounded claims and flagging unsupported verdicts.
+   - **PostgreSQL Persistence & Alembic:** Stores uploaded document metadata (`documents`), risk assessments (`risk_reports`), and per-query stage latencies, reranker scores, and token usage (`query_telemetry`) via SQLAlchemy 2.0 + `psycopg[binary]` + Alembic migrations.
+   - **Async PDF Upload:** `POST /documents/upload` (`202 Accepted`) persists metadata and queues `parse_pdf -> chunk_pages -> index_chunks` via FastAPI `BackgroundTasks`, with status polling on `GET /documents/{doc_id}` and audit endpoints `GET /reports` and `GET /telemetry`.
 
 ---
 
@@ -36,17 +45,36 @@ flowchart LR
 
 ```text
 hybrid rag/
+├── alembic/
+│   ├── env.py                # Alembic environment wired to SQLAlchemy Base.metadata
+│   └── versions/             # Database schema migrations (0001_phase5_initial.py)
 ├── data/
 │   ├── raw/                  # Cached CUAD, ContractNLI, and ACORD datasets
 │   └── processed/            # cuad_chunks.jsonl and acord_benchmark_results.csv
 ├── src/hybrid_rag/
-│   ├── api/app.py            # FastAPI server (/health, /search)
+│   ├── api/
+│   │   ├── app.py            # FastAPI server (/health, /search, /assess, /playbook/run, /documents, /reports, /telemetry)
+│   │   └── ingestion_worker.py # Background PDF parse -> chunk -> Qdrant index worker
+│   ├── db/
+│   │   ├── models.py         # SQLAlchemy 2.0 ORM models (DocumentRecord, RiskReportRecord, QueryTelemetryRecord)
+│   │   ├── repository.py     # DB read/write helpers for documents, reports, and telemetry
+│   │   └── session.py        # PostgreSQL engine, URL normalizer, and FastAPI get_db dependency
 │   ├── evaluation/
-│   │   └── benchmark.py      # 4-pipeline ACORD benchmark runner (ranx)
+│   │   ├── benchmark.py      # 4-pipeline ACORD benchmark runner (ranx)
+│   │   └── contract_nli_eval.py # Phase 4 ContractNLI 3-class & abstention evaluator
 │   ├── ingestion/
 │   │   ├── schemas.py        # ParsedPage & ClauseChunk Pydantic models
 │   │   ├── pdf_parser.py     # PyMuPDF & plain-text parser
 │   │   └── chunker.py        # Clause-aware contract chunker
+│   ├── playbook/
+│   │   ├── rules.yaml        # 7 commercial contract risk rules & per-rule thresholds
+│   │   ├── loader.py         # YAML playbook loader & Pydantic validation
+│   │   └── router.py         # QueryRouter (playbook/lexical/semantic/balanced weights)
+│   ├── reasoning/
+│   │   ├── schemas.py        # LLMRiskOutput, QuotedSpan, CitationVerificationResult, QueryTelemetry & RiskAssessment
+│   │   ├── abstention.py     # Pre-generation Cross-Encoder abstention gate
+│   │   ├── citation_verifier.py # Deterministic Top-5 citation & quoted-span verifier
+│   │   └── engine.py         # RiskAssessmentEngine & OpenAICompatibleLLMClient
 │   ├── retrieval/
 │   │   ├── qdrant_store.py   # Qdrant client (URL or local path) & collection setup
 │   │   ├── indexer.py        # Dual-vector (Dense + BM25) batch indexer
@@ -59,7 +87,11 @@ hybrid rag/
 │       └── query_example.py  # Print Top-25 Dense, Top-25 BM25, Top-20 RRF, Top-5 Rerank
 ├── tests/
 │   ├── test_chunker.py
-│   └── test_hybrid.py
+│   ├── test_hybrid.py
+│   ├── test_phase4.py
+│   ├── test_citation_verifier.py
+│   └── test_phase5_persistence.py
+├── alembic.ini
 ├── pyproject.toml
 └── requirements.txt
 ```
@@ -72,14 +104,46 @@ Evaluated on the **ACORD test split** (**57 queries**, **3,931 contract clauses*
 
 | Pipeline | Queries | `ndcg@5` | `ndcg@10` | `recall@5` | `precision@5` | `mrr` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `1_BM25_Only` | 57 | 0.1185 | 0.1181 | 0.0259 | 0.1579 | 0.3134 |
-| `2_Dense_Only` | 57 | 0.0915 | 0.1202 | 0.0262 | 0.1579 | 0.3187 |
-| `3_Hybrid_RRF` | 57 | 0.1197 | 0.1313 | 0.0291 | 0.1754 | **0.3689** |
-| `4_Hybrid_RRF_Rerank` | 57 | **0.1242** | **0.1403** | **0.0310** | **0.1860** | 0.3416 |
+| `1_BM25_Only` | 57 | 0.1210 | 0.1192 | 0.0259 | 0.1579 | 0.3225 |
+| `2_Dense_Only` | 57 | 0.0910 | 0.1196 | 0.0262 | 0.1579 | 0.3125 |
+| `3_Hybrid_RRF` | 57 | 0.1196 | **0.1295** | 0.0285 | 0.1719 | **0.3627** |
+| `4_Hybrid_RRF_Rerank` | 57 | **0.1263** | 0.0916* | **0.0317** | **0.1895** | 0.3120 |
 
 > **Key Takeaways:**
-> - **Hybrid RRF** outperforms both `BM25_Only` and `Dense_Only` across every metric (`ndcg@5`, `ndcg@10`, `recall@5`, `precision@5`, and `mrr`).
-> - **Hybrid RRF + Cross-Encoder Rerank** achieves the highest overall ranking quality: **`ndcg@5 = 0.1242`**, **`ndcg@10 = 0.1403`** (+18.8% over BM25, +16.7% over Dense), **`recall@5 = 0.0310`** (+19.7% over BM25), and **`precision@5 = 0.1860`** (+17.8% over baselines).
+> - **Hybrid RRF** outperforms both `BM25_Only` and `Dense_Only` on `ndcg@10` (`0.1295`), `recall@5` (`0.0285`), `precision@5` (`0.1719`), and `mrr` (`0.3627`).
+> - **Hybrid RRF + Cross-Encoder Rerank** achieves the highest Top-5 quality across all `@5` metrics: **`ndcg@5 = 0.1263`**, **`recall@5 = 0.0317`** (+21% over baselines), and **`precision@5 = 0.1895`** (+20% over baselines).
+> - *\*Note:* The `0.0916` `ndcg@10` row above was recorded with `rerank_k=5` (only 5 results passed to `ranx`). [benchmark.py](src/hybrid_rag/evaluation/benchmark.py) has since been updated to `rerank_k=20` for an apples-to-apples `ndcg@10` comparison—re-run the benchmark command below to refresh [acord_benchmark_results.csv](data/processed/acord_benchmark_results.csv).
+
+---
+
+## Phase 4: ContractNLI Benchmark Results
+
+Evaluated on the **ContractNLI `dev` split** (**100 examples**: 56 `Entailment`, 6 `Contradiction`, 38 `Not Mentioned`) using `BAAI/bge-reranker-base` + `qwen/qwen3.8-27b` (Groq) across four abstention thresholds $\tau$:
+
+| Threshold $\tau$ | Accuracy | Macro F1 | Weighted F1 | Abstention Rate | Abstention Precision | Abstention Recall | Entailment Recall | Entailment Precision | False Positive Rate *(lower = better)* |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`+1.5`** *(Strict)* | 0.65 | 0.5278 | 0.6417 | 55% | 45.5% | **65.8%** | 51.8% | **93.5%** | **7.9%** |
+| **`0.0`** *(Neutral)* | 0.71 | 0.6177 | 0.7102 | 43% | 53.5% | 60.5% | 62.5% | 92.1% | 10.5% |
+| **`-0.4`** *(Medium-risk default)* | 0.71 | 0.6080 | 0.7093 | 40% | 57.5% | 60.5% | 62.5% | 89.7% | 10.5% |
+| **`-1.5`** *(High-risk / Permissive)* | **0.78** | **0.6421** | **0.7844** | 24% | **70.8%** | 44.7% | **78.6%** | 89.8% | 15.8% |
+
+> **Key Takeaways:**
+> - **Threshold `-1.5`** achieves the highest overall **Accuracy (`78%`)**, **Macro F1 (`0.6421`)**, **Weighted F1 (`0.7844`)**, and **Entailment Recall (`78.6%`)**, because many paraphrased legal clauses receive Cross-Encoder logits between `-0.4` and `-1.5`.
+> - **Threshold `+1.5`** minimizes hallucinations (**`7.9%` False Positive Rate**) and maximizes **Entailment Precision (`93.5%`)**, at the cost of abstaining on `55%` of examples.
+> - **Risk-Tiered Playbook Defaults:** `rules.yaml` uses **`-1.5`** for `High`-risk rules (prioritizing recall so critical risks are not missed) and **`-0.4`** for `Medium`-risk rules / global default (prioritizing lower hallucination & LLM cost).
+
+---
+
+## Phase 5: Persistence, Citation Verification & Backend Polish *(Completed)*
+
+All Phase 5 deliverables are implemented and verified:
+
+| Component | Implementation | Key Behavior & Results |
+| :--- | :--- | :--- |
+| **Post-Generation Citation Verifier** | [citation_verifier.py](src/hybrid_rag/reasoning/citation_verifier.py) | Verifies every `chunk_id`, `QuotedSpan`, and inline quote (`>= 15` chars) against the Top-5 retrieved chunks; normalizes whitespace, smart quotes, and case; strips ungrounded citations/spans and flags unsupported `Entailment`/`Contradiction` verdicts. |
+| **PostgreSQL Persistence & Alembic** | [models.py](src/hybrid_rag/db/models.py), [repository.py](src/hybrid_rag/db/repository.py), [0001_phase5_initial.py](alembic/versions/0001_phase5_initial.py) | Persists `documents` (status lifecycle `pending` → `processing` → `indexed` / `failed`), `risk_reports` (full assessment + verification report), and `query_telemetry` (retrieval/LLM/verification/total latencies, reranker scores, token usage). |
+| **Async PDF Upload Workflow** | [app.py](src/hybrid_rag/api/app.py), [ingestion_worker.py](src/hybrid_rag/api/ingestion_worker.py) | `POST /documents/upload` returns `202 Accepted` immediately while `BackgroundTasks` runs `parse_pdf` → `chunk_pages` → `index_chunks` into Qdrant; exposes `GET /documents`, `GET /documents/{doc_id}`, `GET /reports`, and `GET /telemetry`. |
+| **Automated Test Suite** | [test_citation_verifier.py](tests/test_citation_verifier.py), [test_phase5_persistence.py](tests/test_phase5_persistence.py) | **32 passed** (`uv run pytest -q` across all 5 test modules), covering chunking, RRF math, abstention gating, citation verification, Alembic `upgrade head` / `downgrade base`, and async FastAPI + `httpx.AsyncClient` persistence flows. |
 
 ---
 
@@ -118,8 +182,20 @@ uv pip install -r requirements.txt
 ```
 Outputs the comparison table and saves results to `data/processed/acord_benchmark_results.csv`.
 
-### 6. Run Unit Tests & API Server
+### 6. Run the Phase 4 ContractNLI Evaluation
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-.\.venv\Scripts\uvicorn.exe hybrid_rag.api.app:app --reload
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\python.exe -m hybrid_rag.evaluation.contract_nli_eval --split dev --limit 100 --threshold -1.5
+```
+
+### 7. Initialize PostgreSQL Schema, Run Tests & Start API Server
+```powershell
+# Apply Alembic migrations (requires DATABASE_URL in .env)
+uv run alembic upgrade head
+
+# Run full unit & integration test suite (32 tests)
+uv run pytest -v
+
+# Start FastAPI server (Swagger UI at http://127.0.0.1:8000/docs)
+uv run uvicorn hybrid_rag.api.app:app --reload
 ```

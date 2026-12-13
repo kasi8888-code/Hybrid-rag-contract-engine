@@ -35,12 +35,22 @@ def _get_sparse_model() -> SparseTextEmbedding:
     return SparseTextEmbedding(model_name=SPARSE_MODEL_NAME)
 
 
-def _build_filter(doc_id: str | None) -> models.Filter | None:
-    if not doc_id:
+def _build_filter(
+    doc_id: str | None,
+    section_titles: list[str] | None = None,
+) -> models.Filter | None:
+    conditions: list[models.FieldCondition] = []
+    if doc_id:
+        conditions.append(
+            models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))
+        )
+    if section_titles:
+        conditions.append(
+            models.FieldCondition(key="section_title", match=models.MatchAny(any=section_titles))
+        )
+    if not conditions:
         return None
-    return models.Filter(
-        must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
-    )
+    return models.Filter(must=conditions)
 
 
 def _points_to_results(points: list[models.ScoredPoint]) -> list[SearchResult]:
@@ -65,6 +75,7 @@ def dense_search(
     query: str,
     top_k: int = 5,
     doc_id: str | None = None,
+    section_titles: list[str] | None = None,
     collection_name: str = DEFAULT_COLLECTION_NAME,
 ) -> list[SearchResult]:
     """Run Dense-only vector search using BAAI/bge-small-en-v1.5."""
@@ -73,7 +84,7 @@ def dense_search(
         collection_name=collection_name,
         query=query_vec,
         using=DENSE_VECTOR_NAME,
-        query_filter=_build_filter(doc_id),
+        query_filter=_build_filter(doc_id, section_titles=section_titles),
         limit=top_k,
         with_payload=True,
     )
@@ -85,6 +96,7 @@ def bm25_search(
     query: str,
     top_k: int = 5,
     doc_id: str | None = None,
+    section_titles: list[str] | None = None,
     collection_name: str = DEFAULT_COLLECTION_NAME,
 ) -> list[SearchResult]:
     """Run BM25-only sparse lexical search using Qdrant/bm25."""
@@ -96,7 +108,7 @@ def bm25_search(
             values=sparse_vec.values.tolist(),
         ),
         using=SPARSE_VECTOR_NAME,
-        query_filter=_build_filter(doc_id),
+        query_filter=_build_filter(doc_id, section_titles=section_titles),
         limit=top_k,
         with_payload=True,
     )

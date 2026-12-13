@@ -35,19 +35,21 @@ def reciprocal_rank_fusion(
     bm25_results: list[SearchResult],
     k: int = DEFAULT_RRF_K,
     top_k: int = 20,
+    dense_weight: float = 1.0,
+    bm25_weight: float = 1.0,
 ) -> list[SearchResult]:
-    """Merge Dense and BM25 result lists in pure Python using Reciprocal Rank Fusion.
+    """Merge Dense and BM25 result lists in pure Python using weighted Reciprocal Rank Fusion.
 
     Formula:
-        score(d) = sum_{list in [dense, bm25]} 1 / (k + rank_list(d))
+        score(d) = sum_{list in [dense, bm25]} weight_list / (k + rank_list(d))
     where rank_list(d) is 1-based.
     """
     rrf_scores: dict[str, float] = defaultdict(float)
     best_record: dict[str, SearchResult] = {}
 
-    for result_list in (dense_results, bm25_results):
+    for weight, result_list in ((dense_weight, dense_results), (bm25_weight, bm25_results)):
         for rank_idx, item in enumerate(result_list, start=1):
-            rrf_scores[item.chunk_id] += 1.0 / (k + rank_idx)
+            rrf_scores[item.chunk_id] += weight / (k + rank_idx)
             if item.chunk_id not in best_record:
                 best_record[item.chunk_id] = item
 
@@ -116,6 +118,9 @@ def hybrid_search_with_trace(
     rerank_k: int = 5,
     rrf_k: int = DEFAULT_RRF_K,
     doc_id: str | None = None,
+    section_titles: list[str] | None = None,
+    dense_weight: float = 1.0,
+    bm25_weight: float = 1.0,
     collection_name: str = DEFAULT_COLLECTION_NAME,
     reranker_model: str = DEFAULT_RERANKER_MODEL,
 ) -> HybridSearchTrace:
@@ -125,6 +130,7 @@ def hybrid_search_with_trace(
         query=query,
         top_k=retrieve_k,
         doc_id=doc_id,
+        section_titles=section_titles,
         collection_name=collection_name,
     )
     bm25_hits = bm25_search(
@@ -132,6 +138,7 @@ def hybrid_search_with_trace(
         query=query,
         top_k=retrieve_k,
         doc_id=doc_id,
+        section_titles=section_titles,
         collection_name=collection_name,
     )
     rrf_hits = reciprocal_rank_fusion(
@@ -139,6 +146,8 @@ def hybrid_search_with_trace(
         bm25_results=bm25_hits,
         k=rrf_k,
         top_k=fusion_k,
+        dense_weight=dense_weight,
+        bm25_weight=bm25_weight,
     )
     reranked_hits = rerank_results(
         query=query,
@@ -163,6 +172,9 @@ def hybrid_search(
     rerank_k: int = 5,
     rrf_k: int = DEFAULT_RRF_K,
     doc_id: str | None = None,
+    section_titles: list[str] | None = None,
+    dense_weight: float = 1.0,
+    bm25_weight: float = 1.0,
     collection_name: str = DEFAULT_COLLECTION_NAME,
     reranker_model: str = DEFAULT_RERANKER_MODEL,
     use_reranker: bool = True,
@@ -173,6 +185,7 @@ def hybrid_search(
         query=query,
         top_k=retrieve_k,
         doc_id=doc_id,
+        section_titles=section_titles,
         collection_name=collection_name,
     )
     bm25_hits = bm25_search(
@@ -180,6 +193,7 @@ def hybrid_search(
         query=query,
         top_k=retrieve_k,
         doc_id=doc_id,
+        section_titles=section_titles,
         collection_name=collection_name,
     )
     rrf_hits = reciprocal_rank_fusion(
@@ -187,6 +201,8 @@ def hybrid_search(
         bm25_results=bm25_hits,
         k=rrf_k,
         top_k=fusion_k,
+        dense_weight=dense_weight,
+        bm25_weight=bm25_weight,
     )
     if not use_reranker:
         return rrf_hits
