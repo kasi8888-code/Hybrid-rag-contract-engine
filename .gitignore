@@ -27,6 +27,9 @@ data/qdrant_local/
 qdrant_storage/
 *.sqlite
 *.sqlite3
+*.db
+*.log
+logs/
 *.parquet
 *.arrow
 *.safetensors
@@ -38,7 +41,12 @@ qdrant_storage/
 !.env.example
 *.pem
 *.key
+*.crt
+*.p12
+*.pfx
 *.secret
+secrets/
+.secrets/
 
 # OS, personal & IDE files
 .DS_Store
@@ -46,6 +54,8 @@ Thumbs.db
 Desktop.ini
 .vscode/
 .idea/
+.agents/
+skills-lock.json
 *.swp
 *.swo
 *~

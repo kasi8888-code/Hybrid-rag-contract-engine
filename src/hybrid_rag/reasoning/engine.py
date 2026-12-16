@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Protocol
 
 import httpx
-from openai import BadRequestError, OpenAI
+from openai import BadRequestError, OpenAI, RateLimitError
 from pydantic import ValidationError
 from qdrant_client import QdrantClient
 
@@ -26,8 +28,10 @@ from hybrid_rag.reasoning.citation_verifier import (
 )
 from hybrid_rag.reasoning.schemas import LLMRiskOutput, QueryTelemetry, RiskAssessment
 from hybrid_rag.retrieval.baseline import SearchResult
-from hybrid_rag.retrieval.hybrid import hybrid_search
+from hybrid_rag.retrieval.hybrid import hybrid_search, hybrid_search_with_trace
 from hybrid_rag.retrieval.qdrant_store import DEFAULT_COLLECTION_NAME
+
+_DEFAULT_HYBRID_SEARCH = hybrid_search
 
 SYSTEM_PROMPT = (
     "You are a legal contract risk and NLI reasoning engine. "
@@ -47,6 +51,8 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+
+_UNSUPPORTED_JSON_SCHEMA_ENDPOINTS: set[tuple[str | None, str]] = set()
 
 
 def _extract_json_object(content: str) -> dict:
@@ -161,12 +167,20 @@ class OpenAICompatibleLLMClient:
         self.model = resolved_model
         self.base_url = resolved_base_url
         self.temperature = temperature
-        self.last_usage: dict[str, int] | None = None
+        self._usage_tls = threading.local()
         self.client = OpenAI(
             api_key=resolved_key,
             base_url=resolved_base_url,
             http_client=httpx.Client(timeout=timeout),
         )
+
+    @property
+    def last_usage(self) -> dict[str, int] | None:
+        return getattr(self._usage_tls, "last_usage", None)
+
+    @last_usage.setter
+    def last_usage(self, value: dict[str, int] | None) -> None:
+        self._usage_tls.last_usage = value
 
     def analyze(
         self,
@@ -211,34 +225,47 @@ class OpenAICompatibleLLMClient:
             "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
         }
 
+    def _create_completion(self, **kwargs):
+        """Call chat.completions.create with bounded retry/backoff on 429 RateLimitError."""
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            try:
+                return self.client.chat.completions.create(**kwargs)
+            except RateLimitError:
+                if attempt == max_attempts - 1:
+                    raise
+                time.sleep(min(20.0, 5.0 * (attempt + 1)))
+
     def _call_with_json_fallback(
         self,
         messages: list[dict[str, str]],
         schema: dict,
     ) -> str:
-        """Try strict json_schema, then json_object (with retry), then plain JSON extraction."""
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                temperature=self.temperature,
-                messages=messages,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "risk_assessment_output",
-                        "strict": True,
-                        "schema": schema,
+        """Try strict json_schema (unless cached unsupported), then json_object, then plain JSON."""
+        endpoint_key = (self.base_url, self.model)
+        if endpoint_key not in _UNSUPPORTED_JSON_SCHEMA_ENDPOINTS:
+            try:
+                response = self._create_completion(
+                    model=self.model,
+                    temperature=self.temperature,
+                    messages=messages,
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "risk_assessment_output",
+                            "strict": True,
+                            "schema": schema,
+                        },
                     },
-                },
-            )
-            self._record_usage(response)
-            return response.choices[0].message.content or "{}"
-        except BadRequestError:
-            pass
+                )
+                self._record_usage(response)
+                return response.choices[0].message.content or "{}"
+            except BadRequestError:
+                _UNSUPPORTED_JSON_SCHEMA_ENDPOINTS.add(endpoint_key)
 
         for _ in range(2):
             try:
-                response = self.client.chat.completions.create(
+                response = self._create_completion(
                     model=self.model,
                     temperature=self.temperature,
                     messages=messages,
@@ -249,7 +276,7 @@ class OpenAICompatibleLLMClient:
             except BadRequestError:
                 continue
 
-        response = self.client.chat.completions.create(
+        response = self._create_completion(
             model=self.model,
             temperature=self.temperature,
             messages=messages,
@@ -280,6 +307,7 @@ class RiskAssessmentEngine:
         rule: PlaybookRule | None = None,
         routing_plan: RoutingPlan | None = None,
         retrieval_latency_ms: float | None = None,
+        rerank_latency_ms: float | None = None,
     ) -> RiskAssessment:
         """Apply pre-generation abstention gate and, if passed, run strict JSON LLM reasoning."""
         t_start = time.perf_counter()
@@ -304,9 +332,14 @@ class RiskAssessmentEngine:
                 rule_id=rule_id,
                 routing_strategy=strategy,
             )
-            total_ms = (time.perf_counter() - t_start) * 1000.0 + (retrieval_latency_ms or 0.0)
+            total_ms = (
+                (time.perf_counter() - t_start) * 1000.0
+                + (retrieval_latency_ms or 0.0)
+                + (rerank_latency_ms or 0.0)
+            )
             assessment.telemetry = QueryTelemetry(
-                retrieval_latency_ms=retrieval_latency_ms,
+                retrieval_latency_ms=round(retrieval_latency_ms, 2) if retrieval_latency_ms is not None else None,
+                rerank_latency_ms=round(rerank_latency_ms, 2) if rerank_latency_ms is not None else None,
                 total_latency_ms=round(total_ms, 2),
                 rerank_scores=rerank_scores,
                 model_name=getattr(self.llm_client, "model", None),
@@ -331,7 +364,11 @@ class RiskAssessmentEngine:
         verification_latency_ms = (time.perf_counter() - t_verify_start) * 1000.0
 
         usage = getattr(self.llm_client, "last_usage", None) or {}
-        total_ms = (time.perf_counter() - t_start) * 1000.0 + (retrieval_latency_ms or 0.0)
+        total_ms = (
+            (time.perf_counter() - t_start) * 1000.0
+            + (retrieval_latency_ms or 0.0)
+            + (rerank_latency_ms or 0.0)
+        )
 
         return RiskAssessment(
             verdict=llm_output.verdict,
@@ -348,6 +385,7 @@ class RiskAssessmentEngine:
             citation_verification=verification,
             telemetry=QueryTelemetry(
                 retrieval_latency_ms=round(retrieval_latency_ms, 2) if retrieval_latency_ms is not None else None,
+                rerank_latency_ms=round(rerank_latency_ms, 2) if rerank_latency_ms is not None else None,
                 llm_latency_ms=round(llm_latency_ms, 2),
                 verification_latency_ms=round(verification_latency_ms, 2),
                 total_latency_ms=round(total_ms, 2),
@@ -368,10 +406,44 @@ class RiskAssessmentEngine:
         collection_name: str = DEFAULT_COLLECTION_NAME,
         use_section_filter: bool = False,
         retrieve_k: int = 25,
-        fusion_k: int = 20,
+        fusion_k: int = 12,
         rerank_k: int = 5,
     ) -> RiskAssessment:
         """Route a query, run weighted hybrid search + rerank, gate, and reason."""
+        rule, plan, chunks, retrieval_latency_ms, rerank_latency_ms = self._retrieve_for_query(
+            client=client,
+            query=query,
+            doc_id=doc_id,
+            rule_id=rule_id,
+            collection_name=collection_name,
+            use_section_filter=use_section_filter,
+            retrieve_k=retrieve_k,
+            fusion_k=fusion_k,
+            rerank_k=rerank_k,
+        )
+        return self.assess_from_chunks(
+            query=plan.query,
+            chunks=chunks,
+            rule=rule,
+            routing_plan=plan,
+            retrieval_latency_ms=retrieval_latency_ms,
+            rerank_latency_ms=rerank_latency_ms,
+        )
+
+    def _retrieve_for_query(
+        self,
+        *,
+        client: QdrantClient,
+        query: str,
+        doc_id: str | None = None,
+        rule_id: str | None = None,
+        collection_name: str = DEFAULT_COLLECTION_NAME,
+        use_section_filter: bool = False,
+        retrieve_k: int = 25,
+        fusion_k: int = 12,
+        rerank_k: int = 5,
+    ) -> tuple[PlaybookRule | None, RoutingPlan, list[SearchResult], float, float | None]:
+        """Route a query and run hybrid retrieval + Cross-Encoder reranking."""
         plan = self.router.route_query(
             query=query,
             doc_id=doc_id,
@@ -383,6 +455,21 @@ class RiskAssessmentEngine:
             if (plan.rule_id and self.router.playbook)
             else None
         )
+        if hybrid_search is _DEFAULT_HYBRID_SEARCH:
+            trace = hybrid_search_with_trace(
+                client=client,
+                query=plan.query,
+                retrieve_k=retrieve_k,
+                fusion_k=fusion_k,
+                rerank_k=rerank_k,
+                doc_id=plan.doc_id,
+                section_titles=plan.section_titles,
+                dense_weight=plan.dense_weight,
+                bm25_weight=plan.bm25_weight,
+                collection_name=collection_name,
+            )
+            return rule, plan, trace.reranked_top5, trace.retrieval_latency_ms, trace.rerank_latency_ms
+
         t_ret_start = time.perf_counter()
         chunks = hybrid_search(
             client=client,
@@ -398,13 +485,7 @@ class RiskAssessmentEngine:
             use_reranker=True,
         )
         retrieval_latency_ms = (time.perf_counter() - t_ret_start) * 1000.0
-        return self.assess_from_chunks(
-            query=plan.query,
-            chunks=chunks,
-            rule=rule,
-            routing_plan=plan,
-            retrieval_latency_ms=retrieval_latency_ms,
-        )
+        return rule, plan, chunks, retrieval_latency_ms, None
 
     def run_playbook(
         self,
@@ -412,13 +493,17 @@ class RiskAssessmentEngine:
         doc_id: str | None = None,
         collection_name: str = DEFAULT_COLLECTION_NAME,
         use_section_filter: bool = False,
+        max_concurrency: int = 2,
     ) -> list[RiskAssessment]:
-        """Run every rule in the Risk Playbook against a contract or corpus."""
+        """Run every rule in the Risk Playbook, parallelizing LLM reasoning calls."""
         if not self.router.playbook:
             return []
-        assessments: list[RiskAssessment] = []
-        for rule in self.router.playbook.rules:
-            assessments.append(
+        rules = self.router.playbook.rules
+        if not rules:
+            return []
+
+        if max_concurrency <= 1 or len(rules) == 1:
+            return [
                 self.assess_query(
                     client=client,
                     query=rule.query,
@@ -427,5 +512,35 @@ class RiskAssessmentEngine:
                     collection_name=collection_name,
                     use_section_filter=use_section_filter,
                 )
+                for rule in rules
+            ]
+
+        # Retrieve + rerank sequentially (safe for both local file-locked and remote Qdrant),
+        # then fan out I/O-bound LLM calls concurrently while preserving rule order.
+        retrieved = [
+            self._retrieve_for_query(
+                client=client,
+                query=rule.query,
+                doc_id=doc_id,
+                rule_id=rule.id,
+                collection_name=collection_name,
+                use_section_filter=use_section_filter,
             )
-        return assessments
+            for rule in rules
+        ]
+
+        workers = min(max_concurrency, len(retrieved))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [
+                pool.submit(
+                    self.assess_from_chunks,
+                    query=plan.query,
+                    chunks=chunks,
+                    rule=rule,
+                    routing_plan=plan,
+                    retrieval_latency_ms=retrieval_ms,
+                    rerank_latency_ms=rerank_ms,
+                )
+                for rule, plan, chunks, retrieval_ms, rerank_ms in retrieved
+            ]
+            return [f.result() for f in futures]

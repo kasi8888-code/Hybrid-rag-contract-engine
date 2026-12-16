@@ -1,5 +1,6 @@
 """Qdrant client setup and dual-vector (Dense + BM25) collection management."""
 
+from functools import lru_cache
 import os
 from qdrant_client import QdrantClient, models
 
@@ -11,20 +12,28 @@ SPARSE_MODEL_NAME = "Qdrant/bm25"
 DENSE_DIM = 384
 
 
-def get_qdrant_client(
-    url: str = "http://localhost:6333",
-    path: str | None = None,
-) -> QdrantClient:
-    """Create a QdrantClient for a local path, ':memory:', or remote URL."""
-    if path is not None:
-        return QdrantClient(path=path)
-
+@lru_cache(maxsize=4)
+def _get_cached_remote_qdrant_client(resolved_url: str) -> QdrantClient:
+    """Reuse a single QdrantClient (and HTTP connection pool) per remote URL."""
     no_proxy = os.environ.get("NO_PROXY", "")
     needed = {"localhost", "127.0.0.1"}
     existing = {h.strip() for h in no_proxy.split(",") if h.strip()}
     if not needed.issubset(existing):
         os.environ["NO_PROXY"] = ",".join(sorted(existing | needed))
-    return QdrantClient(url=url)
+    return QdrantClient(url=resolved_url)
+
+
+def get_qdrant_client(
+    url: str | None = None,
+    path: str | None = None,
+) -> QdrantClient:
+    """Create a QdrantClient for a local path, ':memory:', or cached remote URL."""
+    resolved_path = path if path is not None else os.getenv("QDRANT_PATH")
+    if resolved_path:
+        return QdrantClient(path=resolved_path)
+
+    resolved_url = url or os.getenv("QDRANT_URL") or "http://localhost:6333"
+    return _get_cached_remote_qdrant_client(resolved_url)
 
 
 def ensure_hybrid_collection(

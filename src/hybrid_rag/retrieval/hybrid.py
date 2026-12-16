@@ -1,7 +1,9 @@
 """Hybrid RRF fusion and Cross-Encoder reranking over Dense + BM25 retrieval."""
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import time
 
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from pydantic import BaseModel
@@ -12,6 +14,7 @@ from hybrid_rag.retrieval.qdrant_store import DEFAULT_COLLECTION_NAME
 
 DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-base"
 DEFAULT_RRF_K = 60
+DEFAULT_RERANK_MAX_CHARS = 1500
 
 
 class HybridSearchTrace(BaseModel):
@@ -22,6 +25,8 @@ class HybridSearchTrace(BaseModel):
     bm25_top25: list[SearchResult]
     rrf_top20: list[SearchResult]
     reranked_top5: list[SearchResult]
+    retrieval_latency_ms: float = 0.0
+    rerank_latency_ms: float = 0.0
 
 
 @lru_cache(maxsize=2)
@@ -80,13 +85,16 @@ def rerank_results(
     candidates: list[SearchResult],
     top_k: int = 5,
     model_name: str = DEFAULT_RERANKER_MODEL,
+    max_doc_chars: int = DEFAULT_RERANK_MAX_CHARS,
 ) -> list[SearchResult]:
     """Re-score candidate text chunks with a FastEmbed ONNX Cross-Encoder."""
     if not candidates:
         return []
 
     reranker = _get_reranker_model(model_name)
-    documents = [c.text for c in candidates]
+    # Cap reranker input length to match the 512-token Cross-Encoder window;
+    # full chunk text is preserved on the returned SearchResult objects.
+    documents = [c.text[:max_doc_chars] if max_doc_chars > 0 else c.text for c in candidates]
     scores = list(reranker.rerank(query=query, documents=documents))
 
     scored_pairs = sorted(
@@ -110,6 +118,63 @@ def rerank_results(
     return reranked
 
 
+def _is_local_qdrant(client: QdrantClient) -> bool:
+    """Return True if client is backed by local disk/memory (non-thread-safe file lock)."""
+    inner = getattr(client, "_client", None)
+    return inner is not None and type(inner).__name__ == "QdrantLocal"
+
+
+def _fetch_dense_and_bm25(
+    *,
+    client: QdrantClient,
+    query: str,
+    retrieve_k: int,
+    doc_id: str | None,
+    section_titles: list[str] | None,
+    collection_name: str,
+) -> tuple[list[SearchResult], list[SearchResult]]:
+    """Run Dense and BM25 searches concurrently for remote Qdrant, sequentially for local."""
+    if _is_local_qdrant(client):
+        dense_hits = dense_search(
+            client=client,
+            query=query,
+            top_k=retrieve_k,
+            doc_id=doc_id,
+            section_titles=section_titles,
+            collection_name=collection_name,
+        )
+        bm25_hits = bm25_search(
+            client=client,
+            query=query,
+            top_k=retrieve_k,
+            doc_id=doc_id,
+            section_titles=section_titles,
+            collection_name=collection_name,
+        )
+        return dense_hits, bm25_hits
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_dense = pool.submit(
+            dense_search,
+            client=client,
+            query=query,
+            top_k=retrieve_k,
+            doc_id=doc_id,
+            section_titles=section_titles,
+            collection_name=collection_name,
+        )
+        f_bm25 = pool.submit(
+            bm25_search,
+            client=client,
+            query=query,
+            top_k=retrieve_k,
+            doc_id=doc_id,
+            section_titles=section_titles,
+            collection_name=collection_name,
+        )
+        return f_dense.result(), f_bm25.result()
+
+
 def hybrid_search_with_trace(
     client: QdrantClient,
     query: str,
@@ -125,18 +190,11 @@ def hybrid_search_with_trace(
     reranker_model: str = DEFAULT_RERANKER_MODEL,
 ) -> HybridSearchTrace:
     """Run Dense (25) + BM25 (25) -> RRF (20) -> Cross-Encoder (5) and return full trace."""
-    dense_hits = dense_search(
+    t_ret_start = time.perf_counter()
+    dense_hits, bm25_hits = _fetch_dense_and_bm25(
         client=client,
         query=query,
-        top_k=retrieve_k,
-        doc_id=doc_id,
-        section_titles=section_titles,
-        collection_name=collection_name,
-    )
-    bm25_hits = bm25_search(
-        client=client,
-        query=query,
-        top_k=retrieve_k,
+        retrieve_k=retrieve_k,
         doc_id=doc_id,
         section_titles=section_titles,
         collection_name=collection_name,
@@ -149,18 +207,24 @@ def hybrid_search_with_trace(
         dense_weight=dense_weight,
         bm25_weight=bm25_weight,
     )
+    retrieval_latency_ms = (time.perf_counter() - t_ret_start) * 1000.0
+
+    t_rerank_start = time.perf_counter()
     reranked_hits = rerank_results(
         query=query,
         candidates=rrf_hits,
         top_k=rerank_k,
         model_name=reranker_model,
     )
+    rerank_latency_ms = (time.perf_counter() - t_rerank_start) * 1000.0
     return HybridSearchTrace(
         query=query,
         dense_top25=dense_hits,
         bm25_top25=bm25_hits,
         rrf_top20=rrf_hits,
         reranked_top5=reranked_hits,
+        retrieval_latency_ms=round(retrieval_latency_ms, 2),
+        rerank_latency_ms=round(rerank_latency_ms, 2),
     )
 
 
@@ -180,18 +244,10 @@ def hybrid_search(
     use_reranker: bool = True,
 ) -> list[SearchResult]:
     """Run Hybrid RRF (optionally + Cross-Encoder Reranker) and return final ranked results."""
-    dense_hits = dense_search(
+    dense_hits, bm25_hits = _fetch_dense_and_bm25(
         client=client,
         query=query,
-        top_k=retrieve_k,
-        doc_id=doc_id,
-        section_titles=section_titles,
-        collection_name=collection_name,
-    )
-    bm25_hits = bm25_search(
-        client=client,
-        query=query,
-        top_k=retrieve_k,
+        retrieve_k=retrieve_k,
         doc_id=doc_id,
         section_titles=section_titles,
         collection_name=collection_name,

@@ -115,6 +115,7 @@ def save_risk_report_and_telemetry(
         routing_strategy=assessment.routing_strategy,
         total_latency_ms=tel.total_latency_ms if tel else 0.0,
         retrieval_latency_ms=tel.retrieval_latency_ms if tel else None,
+        rerank_latency_ms=tel.rerank_latency_ms if tel else None,
         llm_latency_ms=tel.llm_latency_ms if tel else None,
         verification_latency_ms=tel.verification_latency_ms if tel else None,
         top_rerank_score=assessment.top_rerank_score,

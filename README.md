@@ -147,6 +147,45 @@ All Phase 5 deliverables are implemented and verified:
 
 ---
 
+## Phase 6: Containerization, Profiling & Failure-Case Analysis *(Completed)*
+
+- **One-Command Docker Stack:** [`Dockerfile`](Dockerfile) + [`docker-compose.yml`](docker-compose.yml) spin up **FastAPI** (with automatic `alembic upgrade head` on boot), **Qdrant**, and **PostgreSQL** with healthchecks and persistent volumes:
+  ```powershell
+  docker compose up --build
+  ```
+- **Stage-Level Performance Profiling ([`profile_pipeline.py`](src/hybrid_rag/evaluation/profile_pipeline.py)):** Measured over 14 warm queries (2 full 7-rule playbook passes against `acord_benchmark` + `qwen/qwen3.8-27b`, after an `81.8 s` cold-start ONNX model warmup):
+
+  | Stage | P50 Latency (ms) | P95 Latency (ms) |
+  | :--- | :---: | :---: |
+  | **Retrieval** *(Dense + BM25 + RRF)* | `571.82` | `705.81` |
+  | **Rerank** *(ONNX `BAAI/bge-reranker-base`, Top-20)* | `18,907.51` | `20,156.77` |
+  | **LLM** *(`qwen/qwen3.8-27b` strict JSON)* | `17,782.68` | `35,899.49` |
+  | **Citation Verification** *(Deterministic Top-5)* | `0.39` | `0.69` |
+  | **Total End-to-End** | `34,514.91` | `45,941.55` |
+
+- **Token Cost per Contract Review:** Average **`2,291.6` tokens/query** (`1,732.3` prompt + `559.3` completion) = **`16,041.0` tokens** per 7-rule contract review (`$0.004168` / review at `$0.15` input & `$0.60` output per 1M tokens).
+- **Bottlenecks Identified & Fixed:**
+  1. **Cross-Encoder CPU Bottleneck (`18,907 ms` → `3,162 ms` P50, `6.0x` faster):** Oversized chunks (up to `5,539` chars) forced ONNX `BAAI/bge-reranker-base` to pad/tokenize long sequences across 20 candidates. Fixed in [`hybrid.py`](src/hybrid_rag/retrieval/hybrid.py) and [`engine.py`](src/hybrid_rag/reasoning/engine.py) by capping Cross-Encoder input to `max_doc_chars=1500` (matching its 512-token window while preserving full chunk text for the LLM & Citation Verifier) and tightening `fusion_k` from `20` to `12`.
+  2. **Retrieval & Connection-Pool Overhead (`571.8 ms` → `223.6 ms` P50, `2.56x` faster):** Added `@lru_cache` remote `QdrantClient` connection reuse in [`qdrant_store.py`](src/hybrid_rag/retrieval/qdrant_store.py) and concurrent Dense + BM25 execution (`ThreadPoolExecutor`) for remote Qdrant in [`hybrid.py`](src/hybrid_rag/retrieval/hybrid.py).
+  3. **Cold-Start Model Stall (`~81.8 s` on first request):** Added a FastAPI `lifespan` warmup in [`app.py`](src/hybrid_rag/api/app.py) (`WARMUP_ON_STARTUP`) to preload Dense, BM25, and Cross-Encoder ONNX models on server boot.
+  4. **LLM Fallback Waste, Concurrency & 429 Rate-Limit Resilience:** Cached unsupported `json_schema` endpoints (`_UNSUPPORTED_JSON_SCHEMA_ENDPOINTS`) and `OpenAICompatibleLLMClient` instances, added thread-local token usage tracking + `RateLimitError` backoff retries, and parallelized `run_playbook` LLM calls (`max_concurrency=2`) in [`engine.py`](src/hybrid_rag/reasoning/engine.py).
+
+  | Stage | Before (P50) | After (P50) | Speedup / Notes |
+  | :--- | :---: | :---: | :--- |
+  | **Retrieval** *(Dense + BM25 + RRF)* | `571.82 ms` | **`223.62 ms`** | **2.56x faster** |
+  | **Rerank** *(ONNX `BAAI/bge-reranker-base`)* | `18,907.51 ms` | **`3,161.75 ms`** | **5.98x faster** |
+  | **Citation Verification** | `0.39 ms` | **`0.32 ms`** | Deterministic sub-ms check |
+  | **LLM** *(`qwen/qwen3.8-27b`)* | `17,782.68 ms` | `36,330.68 ms`* | *Includes Groq 1,000 OTPM 429 backoff retries without failing |
+
+- **Failure-Case Analysis:** See [`docs/failure_analysis.md`](docs/failure_analysis.md) for 4 concrete failure cases (split multi-page clauses, exact-term misses in dense-only search, borderline `-0.4` vs `-1.5` abstention thresholds, and ungrounded citations) and their mitigations.
+- **Live Docker E2E Verification (`tnpsa_1951.pdf`, 27 pages → 38 chunks):**
+  - **Async Ingestion (`POST /documents/upload` → `GET /documents/{doc_id}`):** Parsed and indexed 38 chunks into Qdrant in ~11.5 s.
+  - **Out-of-Domain Abstention (`POST /playbook/run`):** All 7 commercial risk rules correctly abstained (`"Not Mentioned"`, scores `-5.50` to `-9.57`) with **0 LLM tokens** spent.
+  - **Grounded Query (`POST /assess`):** Returned `Entailment` with `citation_verified: true` in **`6,492.59 ms`** (`138.28 ms` retrieval, `4,361.26 ms` rerank, `1,991.22 ms` LLM, `1.24 ms` verification; `3,290` tokens on `qwen/qwen3.8-27b`).
+- **Automated Tests:** **35 passed** (`uv run pytest -q`).
+
+---
+
 ## Quickstart
 
 ### 1. Install Dependencies

@@ -44,6 +44,7 @@ class QueryTelemetry(BaseModel):
     """Per-query stage latencies, reranker scores, and LLM token usage."""
 
     retrieval_latency_ms: float | None = None
+    rerank_latency_ms: float | None = None
     llm_latency_ms: float | None = None
     verification_latency_ms: float | None = None
     total_latency_ms: float = 0.0

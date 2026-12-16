@@ -1,6 +1,8 @@
 """FastAPI server exposing Hybrid RAG search, reasoning, async PDF upload, and audit endpoints."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import lru_cache
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -28,15 +30,39 @@ from hybrid_rag.reasoning import (
     RiskAssessment,
     RiskAssessmentEngine,
 )
-from hybrid_rag.retrieval.baseline import SearchResult, bm25_search, dense_search
+from hybrid_rag.retrieval.baseline import (
+    SearchResult,
+    _get_dense_model,
+    _get_sparse_model,
+    bm25_search,
+    dense_search,
+)
+from hybrid_rag.retrieval.hybrid import _get_reranker_model
 from hybrid_rag.retrieval.qdrant_store import DEFAULT_COLLECTION_NAME, get_qdrant_client
 
 DEFAULT_UPLOAD_DIR = Path("data/raw/uploads")
 
+
+def _should_warmup_on_startup() -> bool:
+    default_flag = "0" if os.getenv("PYTEST_CURRENT_TEST") else "1"
+    return os.getenv("WARMUP_ON_STARTUP", default_flag).strip().lower() in {"1", "true", "yes"}
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Preload FastEmbed ONNX models on startup so the first request has zero cold-start stall."""
+    if _should_warmup_on_startup():
+        _get_dense_model()
+        _get_sparse_model()
+        _get_reranker_model()
+    yield
+
+
 app = FastAPI(
     title="Faithfulness-First Hybrid RAG API",
-    version="0.5.0",
+    version="0.6.0",
     description="Adaptive Hybrid RAG with Citation Verification, PostgreSQL Persistence, and Async PDF Ingestion.",
+    lifespan=_lifespan,
 )
 
 
@@ -120,6 +146,7 @@ class QueryTelemetryResponse(BaseModel):
     routing_strategy: str | None = None
     total_latency_ms: float
     retrieval_latency_ms: float | None = None
+    rerank_latency_ms: float | None = None
     llm_latency_ms: float | None = None
     verification_latency_ms: float | None = None
     top_rerank_score: float | None = None
@@ -199,13 +226,17 @@ def search(req: SearchRequest) -> SearchResponse:
     )
 
 
-def _build_engine(model: str | None, abstention_threshold: float) -> RiskAssessmentEngine:
+@lru_cache(maxsize=4)
+def _get_cached_llm_client(model: str | None) -> OpenAICompatibleLLMClient | None:
     try:
-        llm_client = OpenAICompatibleLLMClient(model=model)
+        return OpenAICompatibleLLMClient(model=model)
     except ValueError:
-        llm_client = None
+        return None
+
+
+def _build_engine(model: str | None, abstention_threshold: float) -> RiskAssessmentEngine:
     return RiskAssessmentEngine(
-        llm_client=llm_client,
+        llm_client=_get_cached_llm_client(model),
         router=QueryRouter(playbook=load_playbook()),
         abstention_threshold=abstention_threshold,
     )
