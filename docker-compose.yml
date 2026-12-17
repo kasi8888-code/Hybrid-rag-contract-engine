@@ -39,6 +39,8 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-hybrid_rag}
       QDRANT_URL: http://qdrant:6333
       UPLOAD_DIR: /app/data/raw/uploads
+      FASTEMBED_CACHE_PATH: /root/.cache/fastembed
+      HF_HOME: /root/.cache/huggingface
     volumes:
       - uploads_data:/app/data/raw/uploads
       - fastembed_cache:/root/.cache
@@ -52,7 +54,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 30s
 
 volumes:
   postgres_data:

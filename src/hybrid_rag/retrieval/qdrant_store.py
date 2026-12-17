@@ -13,19 +13,23 @@ DENSE_DIM = 384
 
 
 @lru_cache(maxsize=4)
-def _get_cached_remote_qdrant_client(resolved_url: str) -> QdrantClient:
-    """Reuse a single QdrantClient (and HTTP connection pool) per remote URL."""
+def _get_cached_remote_qdrant_client(
+    resolved_url: str,
+    resolved_api_key: str | None = None,
+) -> QdrantClient:
+    """Reuse a single QdrantClient (and HTTP connection pool) per remote URL + API key."""
     no_proxy = os.environ.get("NO_PROXY", "")
     needed = {"localhost", "127.0.0.1"}
     existing = {h.strip() for h in no_proxy.split(",") if h.strip()}
     if not needed.issubset(existing):
         os.environ["NO_PROXY"] = ",".join(sorted(existing | needed))
-    return QdrantClient(url=resolved_url)
+    return QdrantClient(url=resolved_url, api_key=resolved_api_key)
 
 
 def get_qdrant_client(
     url: str | None = None,
     path: str | None = None,
+    api_key: str | None = None,
 ) -> QdrantClient:
     """Create a QdrantClient for a local path, ':memory:', or cached remote URL."""
     resolved_path = path if path is not None else os.getenv("QDRANT_PATH")
@@ -33,7 +37,10 @@ def get_qdrant_client(
         return QdrantClient(path=resolved_path)
 
     resolved_url = url or os.getenv("QDRANT_URL") or "http://localhost:6333"
-    return _get_cached_remote_qdrant_client(resolved_url)
+    resolved_api_key = (
+        api_key if api_key is not None else (os.getenv("QDRANT_API_KEY") or None)
+    )
+    return _get_cached_remote_qdrant_client(resolved_url, resolved_api_key)
 
 
 def ensure_hybrid_collection(

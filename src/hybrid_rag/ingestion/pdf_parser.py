@@ -17,8 +17,11 @@ def parse_pdf(pdf_path: str | Path, doc_id: str | None = None) -> list[ParsedPag
     pages: list[ParsedPage] = []
 
     with pymupdf.open(path) as doc:
+        # Use structured markdown extraction for contracts/short PDFs (<=40 pages),
+        # and fast plain-text extraction for large multi-hundred-page books.
+        use_markdown = len(doc) <= 40
         for page_idx in range(len(doc)):
-            md = doc.to_markdown(pages=[page_idx])
+            md = doc.to_markdown(pages=[page_idx]) if use_markdown else ""
             if not md or not md.strip():
                 md = doc[page_idx].get_text("text") or ""
             cleaned = md.strip()

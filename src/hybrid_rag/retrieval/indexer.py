@@ -1,5 +1,6 @@
 """Index ClauseChunk records into Qdrant with Dense + BM25 named vectors."""
 
+from functools import lru_cache
 import uuid
 from pathlib import Path
 from typing import Iterable
@@ -34,6 +35,16 @@ def _chunk_point_id(chunk_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, chunk_id))
 
 
+@lru_cache(maxsize=1)
+def _get_cached_dense_model() -> TextEmbedding:
+    return TextEmbedding(model_name=DENSE_MODEL_NAME)
+
+
+@lru_cache(maxsize=1)
+def _get_cached_sparse_model() -> SparseTextEmbedding:
+    return SparseTextEmbedding(model_name=SPARSE_MODEL_NAME)
+
+
 def index_chunks(
     client: QdrantClient,
     chunks: Iterable[ClauseChunk],
@@ -48,8 +59,8 @@ def index_chunks(
 
     ensure_hybrid_collection(client, collection_name=collection_name, recreate=recreate)
 
-    dense_model = TextEmbedding(model_name=DENSE_MODEL_NAME)
-    sparse_model = SparseTextEmbedding(model_name=SPARSE_MODEL_NAME)
+    dense_model = _get_cached_dense_model()
+    sparse_model = _get_cached_sparse_model()
 
     total_indexed = 0
     for start in range(0, len(chunk_list), batch_size):

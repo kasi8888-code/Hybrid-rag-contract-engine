@@ -72,6 +72,30 @@ def list_documents(db: Session, limit: int = 50) -> list[DocumentRecord]:
     return list(db.scalars(stmt).all())
 
 
+def delete_document_record(db: Session, doc_id: str) -> str | None:
+    """Delete a document record by doc_id and return its storage_path if found, else None."""
+    record = db.scalar(select(DocumentRecord).where(DocumentRecord.doc_id == doc_id))
+    if record is None:
+        return None
+    storage_path = record.storage_path or ""
+    db.delete(record)
+    db.commit()
+    return storage_path
+
+
+def mark_stale_documents_failed(db: Session) -> int:
+    """Mark leftover pending/processing records as failed after a server restart."""
+    stmt = select(DocumentRecord).where(DocumentRecord.status.in_(["pending", "processing"]))
+    stale = list(db.scalars(stmt).all())
+    if not stale:
+        return 0
+    for record in stale:
+        record.status = "failed"
+        record.error_message = "Interrupted by server restart. Delete or re-upload this document."
+    db.commit()
+    return len(stale)
+
+
 def save_risk_report_and_telemetry(
     db: Session,
     *,

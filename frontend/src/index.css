@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+:root {
+  /* Legal Editorial & Obsidian Palette (Dark Mode Default) */
+  --bg-canvas: #121110;          /* Obsidian Charcoal */
+  --bg-surface: #1c1a18;         /* Warm Slate */
+  --bg-sidebar: #1c1a18;         /* Warm Slate */
+  --bg-subtle: #25221f;          /* Recessed Pewter/Slate */
+  --bg-elevated: #221f1c;        /* Interactive card surface */
+
+  --ink-primary: #f2efe9;        /* Archival Ivory */
+  --ink-secondary: #9a938a;      /* Warm Ash */
+  --ink-muted: #8b847b;          /* Muted Ash */
+
+  --brand-primary: #c86d51;      /* Burnished Copper */
+  --brand-primary-hover: #d57b5f;
+  --brand-primary-soft: rgba(200, 109, 81, 0.16);
+  --on-brand-primary: #121110;   /* Obsidian Charcoal on Copper (4.9:1 contrast) */
+
+  --brand-accent: #d98a3c;       /* Rust Amber */
+  --brand-accent-soft: rgba(217, 138, 60, 0.15);
+  --on-brand-accent: #121110;    /* Obsidian Charcoal on Rust Amber (6.5:1 contrast) */
+
+  /* Domain-harmonized status tokens (no generic green/yellow/blue/pink/purple) */
+  --status-indexed-bg: #262320;
+  --status-indexed-fg: #f2efe9;
+  --status-indexed-dot: #c86d51;
+  --status-warning: #d98a3c;     /* Rust Amber */
+  --status-warning-soft: rgba(217, 138, 60, 0.15);
+  --status-danger: #e26a5a;      /* Deep Terracotta Alert */
+  --status-danger-soft: rgba(226, 106, 90, 0.15);
+
+  --border-subtle: #2e2b28;      /* Pewter Hairline */
+  --border-strong: #44403b;      /* Strong Pewter Hairline */
+  --focus-ring: #c86d51;         /* Burnished Copper focus ring */
+
+  --font-sans: "Public Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Source Serif 4", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  color-scheme: dark;
+}
+
+.light {
+  /* Archival Print Light Variant */
+  --bg-canvas: #f4f0e8;
+  --bg-surface: #faf7f2;
+  --bg-sidebar: #ede8de;
+  --bg-subtle: #e4ded2;
+  --bg-elevated: #faf7f2;
+
+  --ink-primary: #171513;
+  --ink-secondary: #5e5850;
+  --ink-muted: #6f685f;
+
+  --brand-primary: #a65137;
+  --brand-primary-hover: #8f432c;
+  --brand-primary-soft: rgba(166, 81, 55, 0.12);
+  --on-brand-primary: #faf7f2;
+
+  --brand-accent: #b3661d;
+  --brand-accent-soft: rgba(179, 102, 30, 0.12);
+  --on-brand-accent: #faf7f2;
+
+  --status-indexed-bg: #e7e1d6;
+  --status-indexed-fg: #171513;
+  --status-indexed-dot: #a65137;
+  --status-warning: #b3661d;
+  --status-warning-soft: rgba(179, 102, 30, 0.13);
+  --status-danger: #a9382b;
+  --status-danger-soft: rgba(169, 56, 43, 0.12);
+
+  --border-subtle: #dcd5c9;
+  --border-strong: #c2b9aa;
+  --focus-ring: #a65137;
+
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-serif-display {
+  font-family: var(--font-serif);
+}
+
+.font-mono-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible 2px high-contrast keyboard focus indicator */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars for 3-pane workbench */
+.workbench-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.workbench-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.workbench-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.workbench-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
+}
+
+@keyframes pulse-dot {
+  0%, 80%, 100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.typing-dot {
+  animation: pulse-dot 1.2s infinite ease-in-out;
+}
+.typing-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.typing-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

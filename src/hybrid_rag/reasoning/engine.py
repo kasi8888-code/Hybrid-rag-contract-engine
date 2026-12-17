@@ -284,6 +284,57 @@ class OpenAICompatibleLLMClient:
         self._record_usage(response)
         return response.choices[0].message.content or "{}"
 
+    def stream_chat(
+        self,
+        *,
+        query: str,
+        chunks: list[SearchResult],
+        history: list[dict[str, str]] | None = None,
+    ):
+        """Yield streamed response text deltas grounded in numbered retrieved chunks [1..N]."""
+        context_blocks = []
+        for idx, chunk in enumerate(chunks, start=1):
+            context_blocks.append(
+                f"[{idx}] (doc_id={chunk.doc_id}, section={chunk.section_title!r}, page={chunk.page_num}, score={chunk.score:.4f}):\n{chunk.text}"
+            )
+        evidence_text = "\n\n".join(context_blocks)
+        chat_system_prompt = (
+            "You are a precision document research assistant for Hybrid RAG. "
+            "Answer the user's question clearly, accurately, and concisely using ONLY the numbered retrieved sources below. "
+            "Whenever you state a fact, clause, obligation, or figure from a source, attach its inline numbered citation "
+            "immediately after the claim using square brackets such as [1] or [1][2]. "
+            "Only cite numbers between 1 and the number of provided sources. "
+            "If the retrieved sources do not contain enough evidence to answer, state clearly what is missing without fabricating details."
+        )
+        messages: list[dict[str, str]] = [{"role": "system", "content": chat_system_prompt}]
+        if history:
+            for item in history[-6:]:
+                role = item.get("role")
+                content = item.get("content")
+                if role in ("user", "assistant") and content:
+                    messages.append({"role": role, "content": content})
+        messages.append(
+            {
+                "role": "user",
+                "content": f"Question:\n{query}\n\nRetrieved Sources:\n{evidence_text}",
+            }
+        )
+
+        stream = self._create_completion(
+            model=self.model,
+            temperature=self.temperature,
+            messages=messages,
+            stream=True,
+        )
+        for chunk_event in stream:
+            choices = getattr(chunk_event, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            text = getattr(delta, "content", None) if delta is not None else None
+            if text:
+                yield text
+
 
 class RiskAssessmentEngine:
     """End-to-end Phase 4 Risk Assessment & Contradiction Engine."""
